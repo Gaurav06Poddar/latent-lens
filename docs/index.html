@@ -3,127 +3,174 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>LatentLens — Interactive Transformer Attention & MoE Visualizer</title>
+  <title>LatentLens — Multi-Head Attention, KV-Cache & MoE Explorer</title>
   <style>
     :root { --bg:#050811; --panel:#0b1222; --border:#1e293b; --cyan:#00f0ff; --purple:#a855f7; --green:#10b981; --text:#f8fafc; --muted:#94a3b8; }
-    * { box-sizing: border-box; }
-    body { margin:0; font-family: system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; display:flex; flex-direction:column; align-items:center; padding:24px; }
-    .shell { width:min(1040px,100%); background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:20px; box-shadow:0 24px 60px rgba(0,0,0,0.55); }
-    header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; margin-bottom:14px; }
-    h1 { margin:0; font-size:1.3rem; letter-spacing:0.2px; }
-    .controls { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
-    button, select, input { background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 12px; font-size:0.85rem; }
-    button { cursor:pointer; border-color:rgba(0,240,255,0.4); }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; display:flex; justify-content:center; padding:20px; }
+    .shell { width:min(1100px,100%); background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:18px; box-shadow:0 24px 60px rgba(0,0,0,0.55); }
+    header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px; }
+    h1 { margin:0; font-size:1.25rem; }
+    .controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    input[type="text"] { width:260px; background:#060c18; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-family:ui-monospace,monospace; font-size:0.82rem; }
+    button, select, input[type="range"] { background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:6px 10px; font-size:0.83rem; }
+    button { cursor:pointer; border-color:rgba(0,240,255,0.45); }
     button:hover { border-color:var(--cyan); }
-    canvas { width:100%; height:440px; display:block; background:#04070f; border-radius:12px; border:1px solid #162033; }
-    .hint { margin-top:10px; color:var(--muted); font-size:0.82rem; display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+    canvas { width:100%; height:470px; display:block; background:#04070f; border-radius:12px; border:1px solid #162033; }
+    .hud { margin-top:10px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; font-family:ui-monospace,monospace; font-size:0.8rem; color:var(--muted); }
+    .pill { color:var(--cyan); }
   </style>
 </head>
 <body>
   <div class="shell">
     <header>
-      <h1>LatentLens <span style="color:var(--cyan);font-weight:400;">• Attention &amp; MoE Explorer</span></h1>
+      <h1>LatentLens <span style="color:var(--cyan);font-weight:400;">• Attention, KV-Cache &amp; MoE</span></h1>
       <div class="controls">
-        <label>Head <select id="headSel"><option value="0">Head 0 (Syntax)</option><option value="1">Head 1 (Induction)</option><option value="2">Head 2 (Long-Range)</option></select></label>
-        <label>Layer <input id="layerRange" type="range" min="1" max="32" value="16" /><span id="layerVal">16</span></label>
+        <input id="promptIn" type="text" value="def flash_attn(Q, K, V):" aria-label="Prompt tokens" />
+        <select id="headSel">
+          <option value="0">Head 0: Local Syntax</option>
+          <option value="1">Head 1: Induction</option>
+          <option value="2">Head 2: Attention Sink</option>
+          <option value="3">Head 3: Long-Range</option>
+        </select>
+        <label>L<span id="layerVal">16</span> <input id="layerRange" type="range" min="1" max="32" value="16" /></label>
         <button id="playBtn">Pause</button>
       </div>
     </header>
     <canvas id="cv"></canvas>
-    <div class="hint">
-      <span id="status">Hover a token to inspect causal attention weights &amp; top-2 MoE routing.</span>
-      <span>Cyan/Purple: Attention • Green: Top-2 MoE Experts</span>
+    <div class="hud">
+      <span id="status" class="pill">Ready</span>
+      <span id="metrics">Entropy: -- • KV Prefix Hit: --</span>
     </div>
   </div>
 <script>
-const tokens = ["<bos>","def","flash","_attn","(","Q",",","K",",","V",")",":"];
 const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
-const headSel = document.getElementById("headSel"), layerRange = document.getElementById("layerRange"), layerVal = document.getElementById("layerVal"), playBtn = document.getElementById("playBtn"), statusEl = document.getElementById("status");
-let hoverIdx = -1, playing = true, t = 0;
+const promptIn = document.getElementById("promptIn"), headSel = document.getElementById("headSel");
+const layerRange = document.getElementById("layerRange"), layerVal = document.getElementById("layerVal");
+const playBtn = document.getElementById("playBtn"), statusEl = document.getElementById("status"), metricsEl = document.getElementById("metrics");
 
-function resize() { const r = cv.getBoundingClientRect(); cv.width = r.width * devicePixelRatio; cv.height = r.height * devicePixelRatio; ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0); }
-window.addEventListener("resize", resize); resize();
+let tokens = ["<bos>","def","flash","_attn","(","Q",",","K",",","V",")",":"];
+let hoverIdx = -1, playing = true, t = 0, smoothActive = 0;
 
-layerRange.oninput = () => layerVal.textContent = layerRange.value;
+function tokenize(text) {
+  const parts = text.match(/[A-Za-z_][A-Za-z0-9_]*|\d+|[^\sA-Za-z0-9_]/g) || ["<empty>"];
+  return ["<bos>", ...parts].slice(0, 14);
+}
+promptIn.oninput = () => { tokens = tokenize(promptIn.value); hoverIdx = -1; };
+layerRange.oninput = () => { layerVal.textContent = layerRange.value; };
 playBtn.onclick = () => { playing = !playing; playBtn.textContent = playing ? "Pause" : "Play"; };
 
-function attnWeight(i, j, head, layer) {
-  if (j > i) return 0;
-  const dist = i - j;
-  const bias = head === 0 ? Math.exp(-dist * 0.65) : head === 1 ? Math.cos((i * 0.8 - j * 0.4 + layer * 0.1)) * 0.5 + 0.5 : (j === 0 ? 0.65 : Math.exp(-dist * 0.2));
-  return Math.max(0.04, bias);
+function resize() {
+  const r = cv.getBoundingClientRect();
+  cv.width = r.width * devicePixelRatio; cv.height = r.height * devicePixelRatio;
+  ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);
+}
+window.addEventListener("resize", resize); resize();
+
+function attnRow(i, head, layer) {
+  const raw = [];
+  for (let j = 0; j <= i; j++) {
+    const d = i - j;
+    let s = 0;
+    if (head === 0) s = -d * 0.75;
+    else if (head === 1) s = Math.cos(i * 0.9 - j * 0.55 + layer * 0.12) * 1.6;
+    else if (head === 2) s = j === 0 ? 2.2 : -d * 0.45;
+    else s = Math.sin((i + j + layer) * 0.4) * 1.1 - d * 0.12;
+    raw.push(Math.exp(s));
+  }
+  const sum = raw.reduce((a,b)=>a+b,0);
+  return raw.map(v=>v/sum);
 }
 
 cv.onmousemove = (e) => {
   const rect = cv.getBoundingClientRect();
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-  const pad = 54, step = (rect.width - pad * 2) / (tokens.length - 1);
+  const pad = 48, step = (rect.width - pad * 2) / Math.max(1, tokens.length - 1);
   hoverIdx = -1;
-  if (Math.abs(my - 235) < 28) {
+  if (Math.abs(my - 220) < 30) {
     for (let i = 0; i < tokens.length; i++) {
-      if (Math.abs(mx - (pad + i * step)) < 26) { hoverIdx = i; break; }
+      if (Math.abs(mx - (pad + i * step)) < 25) { hoverIdx = i; break; }
     }
   }
 };
 cv.onmouseleave = () => { hoverIdx = -1; };
 
 function draw() {
-  if (playing) t += 0.025;
+  if (playing) t += 0.04;
   const w = cv.clientWidth, h = cv.clientHeight;
   ctx.clearRect(0,0,w,h);
-  const pad = 54, step = (w - pad * 2) / (tokens.length - 1), tokY = 235, expY = 365;
+  const pad = 48, step = (w - pad * 2) / Math.max(1, tokens.length - 1), tokY = 220, expY = 335, kvY = 415;
   const head = +headSel.value, layer = +layerRange.value;
-  const active = hoverIdx >= 0 ? hoverIdx : Math.floor((t * 1.3) % tokens.length);
-  const e1 = (active * 3 + tokens[active].length + layer) % 8, e2 = (e1 + 3) % 8;
-  statusEl.textContent = `Token "${tokens[active]}" (pos ${active}) -> Experts [${e1}, ${e2}] • Layer ${layer}/32`;
+  const target = hoverIdx >= 0 ? hoverIdx : Math.floor((t * 1.5) % tokens.length);
+  smoothActive += (target - smoothActive) * 0.25;
+  const active = Math.round(smoothActive);
 
+  const row = attnRow(active, head, layer);
+  const entropy = -row.reduce((acc,p) => acc + (p > 1e-6 ? p * Math.log2(p) : 0), 0);
+  const e1 = (active * 3 + tokens[active].length + layer) % 8, e2 = (e1 + 3) % 8;
+  statusEl.textContent = `Token "${tokens[active]}" [pos ${active}] -> Experts [${e1}, ${e2}]`;
+  metricsEl.textContent = `Head ${head} • Layer ${layer}/32 • Entropy: ${entropy.toFixed(2)} bits • KV Prefix Hit: 67%`;
+
+  // Attention arcs + animated signal pulse
   for (let i = 1; i < tokens.length; i++) {
     const xi = pad + i * step;
+    const r = attnRow(i, head, layer);
     for (let j = 0; j < i; j++) {
-      const wt = attnWeight(i, j, head, layer);
+      const wt = r[j];
       if (hoverIdx >= 0 && i !== hoverIdx) continue;
-      if (wt < 0.22 && i !== active) continue;
-      const xj = pad + j * step, cy = tokY - (26 + (i - j) * 14);
-      ctx.beginPath();
-      ctx.moveTo(xj, tokY - 16);
-      ctx.quadraticCurveTo((xi + xj) / 2, cy, xi, tokY - 16);
-      const isActive = i === active;
-      ctx.strokeStyle = isActive ? `rgba(0,240,255,${0.3 + wt * 0.65})` : `rgba(168,85,247,${0.12 + wt * 0.25})`;
-      ctx.lineWidth = isActive ? 1.5 + wt * 2.2 : 1;
+      if (wt < 0.14 && i !== active) continue;
+      const xj = pad + j * step, cy = tokY - (24 + (i - j) * 12);
+      ctx.beginPath(); ctx.moveTo(xj, tokY - 15); ctx.quadraticCurveTo((xi + xj) / 2, cy, xi, tokY - 15);
+      const isAct = i === active;
+      ctx.strokeStyle = isAct ? `rgba(0,240,255,${0.25 + wt * 0.75})` : `rgba(168,85,247,${0.09 + wt * 0.25})`;
+      ctx.lineWidth = isAct ? 1.4 + wt * 2.8 : 0.9;
       ctx.stroke();
+      if (isAct && wt > 0.22) {
+        const u = (t * 0.9 + j * 0.2) % 1, inv = 1 - u;
+        const px = inv*inv*xj + 2*inv*u*((xi+xj)/2) + u*u*xi;
+        const py = inv*inv*(tokY-15) + 2*inv*u*cy + u*u*(tokY-15);
+        ctx.beginPath(); ctx.arc(px, py, 3, 0, Math.PI*2); ctx.fillStyle = "#fff"; ctx.fill();
+      }
     }
   }
 
+  // MoE Experts
   for (let e = 0; e < 8; e++) {
-    const ex = pad + ((w - pad * 2) * e) / 7;
-    const tx = pad + active * step;
-    const hit = e === e1 || e === e2;
+    const ex = pad + ((w - pad * 2) * e) / 7, tx = pad + active * step, hit = e === e1 || e === e2;
     if (hit) {
-      ctx.beginPath();
-      ctx.moveTo(tx, tokY + 18);
-      ctx.bezierCurveTo(tx, tokY + 75, ex, expY - 60, ex, expY - 16);
-      ctx.strokeStyle = e === e1 ? "rgba(16,185,129,0.9)" : "rgba(56,189,248,0.65)";
-      ctx.lineWidth = e === e1 ? 2.6 : 1.7;
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(tx, tokY + 18); ctx.bezierCurveTo(tx, tokY + 60, ex, expY - 50, ex, expY - 16);
+      ctx.strokeStyle = e === e1 ? "rgba(16,185,129,0.95)" : "rgba(56,189,248,0.65)";
+      ctx.lineWidth = e === e1 ? 2.5 : 1.6; ctx.stroke();
     }
     ctx.fillStyle = hit ? "#0d2922" : "#091322";
-    ctx.strokeStyle = hit ? "#10b981" : "#1e293b";
-    ctx.lineWidth = 1.3;
-    ctx.beginPath(); ctx.roundRect(ex - 36, expY - 15, 72, 30, 8); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = hit ? "#6ee7b7" : "#64748b";
-    ctx.font = "12px ui-monospace, monospace"; ctx.textAlign = "center";
+    ctx.strokeStyle = hit ? "#10b981" : "#1e293b"; ctx.lineWidth = 1.3;
+    ctx.beginPath(); ctx.roundRect(ex - 36, expY - 14, 72, 28, 7); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = hit ? "#6ee7b7" : "#64748b"; ctx.font = "11px ui-monospace, monospace"; ctx.textAlign = "center";
     ctx.fillText(`Expert ${e}`, ex, expY + 4);
   }
 
+  // Paged KV-cache blocks
+  const blockCount = Math.ceil(tokens.length / 4);
+  const bw = Math.min(200, (w - pad * 2 - (blockCount - 1) * 12) / blockCount);
+  for (let b = 0; b < blockCount; b++) {
+    const bx = pad + b * (bw + 12), hit = b < 2;
+    const filled = Math.min(4, tokens.length - b * 4);
+    ctx.fillStyle = "#08101f"; ctx.strokeStyle = hit ? "#00f0ff" : "#475569"; ctx.lineWidth = 1.1;
+    ctx.beginPath(); ctx.roundRect(bx, kvY - 14, bw, 28, 6); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = hit ? "rgba(0,240,255,0.16)" : "rgba(148,163,184,0.12)";
+    ctx.beginPath(); ctx.roundRect(bx + 3, kvY - 11, (bw - 6) * (filled / 4), 22, 4); ctx.fill();
+    ctx.fillStyle = "#cbd5e1"; ctx.font = "11px ui-monospace, monospace"; ctx.textAlign = "center";
+    ctx.fillText(`KV Blk ${b} (${filled}/4) ${hit ? "HIT" : "ALLOC"}`, bx + bw / 2, kvY + 4);
+  }
+
+  // Token nodes
   for (let i = 0; i < tokens.length; i++) {
     const x = pad + i * step, isAct = i === active;
     ctx.fillStyle = isAct ? "#0c2238" : "#0f172a";
-    ctx.strokeStyle = isAct ? "#00f0ff" : "#1e293b";
-    ctx.lineWidth = isAct ? 1.8 : 1.1;
-    ctx.beginPath(); ctx.roundRect(x - 27, tokY - 14, 54, 28, 7); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = isAct ? "#ffffff" : "#cbd5e1";
-    ctx.font = "12px ui-monospace, monospace"; ctx.textAlign = "center";
-    ctx.fillText(tokens[i], x, tokY + 4);
+    ctx.strokeStyle = isAct ? "#00f0ff" : "#1e293b"; ctx.lineWidth = isAct ? 1.8 : 1.1;
+    ctx.beginPath(); ctx.roundRect(x - 25, tokY - 14, 50, 26, 7); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = isAct ? "#fff" : "#cbd5e1"; ctx.font = "11px ui-monospace, monospace"; ctx.textAlign = "center";
+    ctx.fillText(tokens[i].slice(0, 7), x, tokY + 3);
   }
   requestAnimationFrame(draw);
 }
