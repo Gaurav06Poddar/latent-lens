@@ -2,6 +2,8 @@
 
 **Interactive Transformer Attention, KV-Cache & MoE Expert Routing Visualizer**
 
+[Launch Live Canvas Explorer](https://gaurav06poddar.github.io/latent-lens/)
+
 <div align="center">
   <img src="./assets/attention-flow.svg" alt="LatentLens Animated Attention & MoE Routing" width="100%" />
 </div>
