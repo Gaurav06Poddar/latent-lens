@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "latent-lens"
+version = "0.1.0"
+description = "Transformer attention, KV-cache, and MoE expert routing visualizer with animated SVG and interactive HTML5 Canvas export."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Gaurav Poddar", email = "gauravpoddar80@gmail.com" }]
+
+[project.scripts]
+latent-lens = "latent_lens.cli:main"
